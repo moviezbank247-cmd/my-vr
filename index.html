@@ -1353,7 +1353,11 @@ const joints = [], bones = [], jointRims = [], boneRims = [];
 /* কার্টুন হাতের মাপ: তালুর দৈর্ঘ্যের তুলনায় প্রতিটি গাঁটের পুরুত্ব */
 const RAD = [.3, .25, .2, .175, .16, .2, .17, .15, .14, .2, .175, .155, .145, .19, .165, .145, .135, .17, .145, .13, .12];
 const SEGS = [...BONES.filter(([i, j]) => j === i + 1 && i > 0), [0, 1], [0, 5], [0, 9], [0, 13], [0, 17], [1, 5], [5, 9], [9, 13], [13, 17]];
-const RIM = .045;
+const RIM = .025;
+const dots = [];
+let dotMat;
+/* রেফারেন্স ছবির মতো: ২১টা গাঁট + ৪টা মেটাকার্পাল + তালু */
+const EXTRA = [[0, 5, .25], [0, 9, .25], [0, 13, .25], [0, 17, .25], [0, 9, .62]];
 const UP = new THREE.Vector3(0, 1, 0), along = new THREE.Vector3(), goal = new THREE.Vector3(), aim = new THREE.Vector3(), aimLocal = new THREE.Vector3(), camQ = new THREE.Quaternion();
 function matcap(base, shade, light) { /* কার্টুন ধরনের আলো-ছায়া */
   const c = document.createElement('canvas'); c.width = c.height = 128;
@@ -1367,9 +1371,9 @@ function matcap(base, shade, light) { /* কার্টুন ধরনের �
 function makeHandRig() {
   handRig = new THREE.Group(); handRig.visible = false;
   cursor = new THREE.Group(); cursor.visible = false;
-  skin = matcap('#ffc795', '#e39a68', '#ffe9d2');
+  skin = matcap('#2c313a', '#15181e', '#4b525e'); skin.opacity = .8;
   const sleeve = matcap('#3f7fe0', '#2955a5', '#a9c9ff'), white = matcap('#f4f4f8', '#c3c6d6', '#ffffff');
-  const rim = new THREE.MeshBasicMaterial({ color: 0x3a2116, side: THREE.BackSide, transparent: true });
+  const rim = new THREE.MeshBasicMaterial({ color: 0xffffff, side: THREE.BackSide, transparent: true });
   const faint = new THREE.MeshBasicMaterial({ color: 0x9fc3ff, transparent: true, opacity: .25, depthTest: false, depthWrite: false });
   const part = (geo, mat, list) => { const m = new THREE.Mesh(geo, mat); m.renderOrder = 11; m.frustumCulled = false; list?.push(m); handRig.add(m); return m; };
   /* হাত আঁকার ঠিক আগে গভীরতা মুছে দেওয়া: হাত সবার ওপরে থাকে, আর নিজের আঙুলগুলো সামনে-পেছনে ঠিক দেখায় */
@@ -1385,6 +1389,10 @@ function makeHandRig() {
   const tube = new THREE.CylinderGeometry(1, 1, 1, 24);
   cuff = [part(tube, sleeve), part(tube, rim)];
   band = [part(tube, white), part(tube, rim)];
+  [...jointRims, ...boneRims].forEach(m => { m.renderOrder = 11.05; });
+  [...cuff, ...band].forEach(m => { m.visible = false; });
+  dotMat = new THREE.MeshBasicMaterial({ color: 0xee1111, depthTest: false, transparent: true });
+  for (let i = 0; i < 26; i++) { const m = part(ball, dotMat, dots); m.renderOrder = 11.5; }
   beam = part(new THREE.CylinderGeometry(1, 1, 1, 8, 1, true), faint);
   const flat = color => new THREE.MeshBasicMaterial({ color, depthTest: false, transparent: true });
   const ring = new THREE.Mesh(new THREE.RingGeometry(.026, .036, 32), flat(0xffffff));
@@ -1405,6 +1413,9 @@ function dressHand() { /* গাঁটের অবস্থান থেকে 
     stretch(bones[n], joints[i].position, joints[j].position, RAD[i] * P);
     stretch(boneRims[n], joints[i].position, joints[j].position, (RAD[i] + RIM) * P);
   });
+  joints.forEach((m, i) => { dots[i].position.copy(m.position); });
+  EXTRA.forEach(([i, j, k], n) => { dots[21 + n].position.lerpVectors(joints[i].position, joints[j].position, k); });
+  dots.forEach(m => m.scale.setScalar(.075 * P));
   arm.subVectors(joints[0].position, joints[9].position).normalize();
   const put = (pair, a, b, r) => {
     from.set(joints[0].position.x + arm.x * a * P, joints[0].position.y + arm.y * a * P, joints[0].position.z + arm.z * a * P);
@@ -1492,7 +1503,7 @@ function handFrame(now) {
     p = Math.min(1, (t - openSince) / 900);
     if (p >= 1) { openSince = 0; toggleMenu(); }
   }
-  skin.color.setHex(g === 'pinch' || g === 'fist' ? 0xc4ffcf : 0xffffff);
+  dotMat.color.setHex(g === 'pinch' || g === 'fist' ? 0x22ee66 : 0xee1111);
   cursorDot.scale.setScalar(Math.max(.001, g === 'pinch' || g === 'fist' ? 1 : p));
   return true;
 }
@@ -1512,21 +1523,28 @@ async function openTest() {
   if (!await camOn()) { if (testing) $('handInfo').textContent = NO_CAM; return; }
   requestAnimationFrame(testTick);
 }
-function drawHand(g, pts, W, H, pressed) { /* পরীক্ষার পর্দায়ও কার্টুন হাত */
+const xray = document.createElement('canvas');
+function drawHand(g, pts, W, H, pressed) {
   const X = i => pts[i].x * W, Y = i => pts[i].y * H, d = (i, j) => Math.hypot(X(i) - X(j), Y(i) - Y(j));
-  const P = Math.max(d(0, 9), d(0, 5), d(5, 17) * 1.4), fill = pressed ? '#a6eeb0' : '#ffc795';
-  g.lineCap = g.lineJoin = 'round';
-  const chain = (ids, width, closed) => {
-    for (const [extra, color] of [[RIM, '#3a2116'], [0, fill]]) {
-      g.strokeStyle = g.fillStyle = color;
-      g.lineWidth = (width + extra) * 2 * P;
-      g.beginPath(); ids.forEach((i, n) => n ? g.lineTo(X(i), Y(i)) : g.moveTo(X(i), Y(i)));
-      if (closed) { g.closePath(); g.fill(); }
-      g.stroke();
-    }
-  };
-  chain([0, 1, 5, 9, 13, 17], .19, true);
-  [[1, 2, 3, 4], [5, 6, 7, 8], [9, 10, 11, 12], [13, 14, 15, 16], [17, 18, 19, 20]].forEach(f => chain(f, RAD[f[2]], false));
+  const P = Math.max(d(0, 9), d(0, 5), d(5, 17) * 1.4);
+  xray.width = W; xray.height = H;
+  const c = xray.getContext('2d');
+  c.lineCap = c.lineJoin = 'round';
+  /* আগে সব সাদা, তারপর সব কালো: পুরো হাতের একটাই আউটলাইন */
+  for (const [extra, color] of [[RIM, '#fff'], [0, '#171a20']]) {
+    c.strokeStyle = c.fillStyle = color;
+    [[[0, 1, 5, 9, 13, 17], .19], [[1, 2, 3, 4], RAD[3]], [[5, 6, 7, 8], RAD[7]], [[9, 10, 11, 12], RAD[11]], [[13, 14, 15, 16], RAD[15]], [[17, 18, 19, 20], RAD[19]]].forEach(([ids, width], n) => {
+      c.lineWidth = (width + extra) * 2 * P;
+      c.beginPath(); ids.forEach((i, k) => k ? c.lineTo(X(i), Y(i)) : c.moveTo(X(i), Y(i)));
+      if (!n) { c.closePath(); c.fill(); }
+      c.stroke();
+    });
+  }
+  g.globalAlpha = .82; g.drawImage(xray, 0, 0); g.globalAlpha = 1;
+  g.fillStyle = pressed ? '#22ee66' : '#ee1111';
+  const dot = (x, y) => { g.beginPath(); g.arc(x, y, Math.max(3, .07 * P), 0, 2 * Math.PI); g.fill(); };
+  pts.forEach((p, i) => dot(X(i), Y(i)));
+  EXTRA.forEach(([i, j, k]) => dot(X(i) + (X(j) - X(i)) * k, Y(i) + (Y(j) - Y(i)) * k));
 }
 function testTick() {
   if (!testing) return;
@@ -1540,8 +1558,6 @@ function testTick() {
   const seen = hand.pts && performance.now() - hand.seen < 400;
   if (seen) {
     drawHand(g, hand.pts, W, H, hand.gesture === 'pinch' || hand.gesture === 'fist');
-    g.fillStyle = '#2f6fe4';
-    g.beginPath(); g.arc(hand.pts[5].x * W, hand.pts[5].y * H, 8, 0, 2 * Math.PI); g.fill();
   }
   $('handInfo').textContent = GESTURES[seen ? hand.gesture : 'none'] + ' · ' + Math.round(tracker.ms) + ' ms · ' + tracker.note;
 }
