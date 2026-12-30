@@ -61,6 +61,11 @@ button:disabled{opacity:.4}
   </section>
   <section>
     <h2>২. পটভূমি বাছুন</h2>
+    <span class="note">আসল ছবির জায়গা</span>
+    <div class="grid" id="places"></div>
+    <span class="note" id="placeState" role="status"></span>
+    <button id="nextShot" hidden>🔄 এই জায়গার পরের ছবি</button>
+    <span class="note">নিজের</span>
     <div class="grid" id="bgs"></div>
     <canvas id="view" width="640" height="320" hidden></canvas>
     <button id="scanBtn" class="go">📷 আমার ঘর স্ক্যান করুন</button>
@@ -490,20 +495,16 @@ $('file').onchange = e => {
 };
 
 /* ---------- পটভূমি ---------- */
-const NAMES = { scan: 'আমার ঘর', photo: 'HDRI ঘর', room: 'ভার্চুয়াল ঘর', night: 'রাতের আকাশ', sunset: 'সূর্যাস্ত', dark: 'অন্ধকার' };
-const SCENES = { room: 0, night: 1, sunset: 2 };
+const NAMES = { scan: 'আমার ঘর', photo: 'HDRI ঘর', dark: 'অন্ধকার' };
 const panos = {}, skyTex = {};
 let bg = 'scan', sky, camPromise = null, camFailed = 0, scan = null, live = false; /* live কখনো সেভ হয় না */
 let handsOn = false, testing = false;
 const LONG_TAN = Math.tan(32.5 * Math.PI / 180); /* ক্যামেরার লম্বা দিকের আনুমানিক অর্ধেক কোণ */
-try { const b = localStorage.getItem('bg'); if (NAMES[b]) bg = b; } catch (e) {}
+try { const b = localStorage.getItem('bg'); if (b && (NAMES[b] || b.startsWith('place:'))) bg = b; } catch (e) {}
 
-const has = n => !(n === 'scan' || n === 'photo') || !!panos[n];
-const shownBg = () => has(bg) ? bg : has('scan') ? 'scan' : has('photo') ? 'photo' : 'room';
-function getPano(n) {
-  if (!panos[n] && n in SCENES) { try { panos[n] = Stitch.scene(SCENES[n]); } catch (e) { say('এই পটভূমি আঁকা গেল না।'); } }
-  return panos[n] || null;
-}
+const has = n => n === 'dark' || !!panos[n];
+const shownBg = () => has(bg) ? bg : has('scan') ? 'scan' : has('photo') ? 'photo' : 'dark';
+const getPano = n => panos[n] || null;
 function setPano(n, c) {
   panos[n] = c;
   skyTex[n]?.dispose(); delete skyTex[n];
@@ -522,11 +523,12 @@ function drawChoices() {
   const c = getPano(shown), view = $('view');
   view.hidden = !c;
   if (c) view.getContext('2d').drawImage(c, 0, 0, view.width, view.height);
+  if (typeof turnBtns !== 'undefined') tellPlace();
 }
 Object.keys(NAMES).forEach(n => {
   const b = document.createElement('button');
   b.type = 'button'; b.dataset.n = n; b.textContent = NAMES[n];
-  b.onclick = () => setBg(n);
+  b.onclick = () => plainBg(n);
   $('bgs').append(b);
 });
 
@@ -571,7 +573,7 @@ $('pano').onchange = async e => {
   say('ছবি খোলা হচ্ছে…');
   try {
     const c = to2to1(await createImageBitmap(f));
-    setPano('photo', c); setBg('photo');
+    setPano('photo', c); plainBg('photo');
     say('HDRI ঘর তৈরি।');
     await savePano('hdri', c);
   } catch (err) { say('ছবিটা খোলা গেল না। Tonemapped JPG দিয়ে দেখুন (.hdr বা .exr চলবে না)।'); }
@@ -658,21 +660,28 @@ function around(obj, yaw, dist) {
   world.add(obj);
 }
 let bar = [];
+let cinema = false;
 function layout() {
   let w = 2.4, h = w / aspect;
   if (h > 1.35) { h = 1.35; w = h * aspect; }
   w *= size; h *= size;
+  let y = .1, z = -2.5, low = .1 - h / 2;
+  if (cinema) { /* সিনেমা হল: অনেক দূরে, অনেক বড় পর্দা */
+    const k = 4.6 * Math.min(size, 1.5) / size;
+    w *= k; h *= k; z = -8; y = -1.5 + h / 2; low = -.5;
+  }
   screenMesh.scale.set(w, h, 1);
-  screenMesh.position.set(0, .1, -2.5);
+  screenMesh.position.set(0, y, z);
   let x = -bar.reduce((a, b) => a + b.geometry.parameters.width + .05, -.05) / 2;
   bar.forEach(b => {
     const bw = b.geometry.parameters.width;
-    b.position.set(x + bw / 2, .1 - h / 2 - .22, -2.45);
+    b.position.set(x + bw / 2, low - .22, -2.45);
     x += bw + .05;
   });
-  camBtn.position.set(mode === 'touch' ? 0 : -.43, .1 - h / 2 - .53, -2.45);
-  handBtn.position.set(.43, .1 - h / 2 - .53, -2.45);
-  statusPanel.position.set(0, .1 + h / 2 + .2, -2.5);
+  camBtn.position.set(mode === 'touch' ? 0 : -.43, low - .53, -2.45);
+  handBtn.position.set(.43, low - .53, -2.45);
+  turnBtns.forEach(b => b.position.set(b.userData.x, low - .53, -2.45));
+  statusPanel.position.set(0, cinema ? .75 : .1 + h / 2 + .2, -2.45);
 }
 
 function init() {
@@ -746,10 +755,7 @@ function init() {
   moveBtn = button('সরান', .44, theater, () => { moveUntil = performance.now() + 3000; });
   const small = button('ছোট', .36, theater, () => { size = Math.max(.6, size - .2); layout(); });
   const big = button('বড়', .36, theater, () => { size = Math.min(1.8, size + .2); layout(); });
-  bgBtn = button('পটভূমি', .7, theater, () => {
-    const list = Object.keys(NAMES).filter(has);
-    setBg(list[(list.indexOf(shownBg()) + 1) % list.length]);
-  });
+  bgBtn = button('জায়গা', .7, theater, () => showMenu(true));
   bar = [playBtn, moveBtn, small, big, bgBtn];
   camBtn = button('ক্যামেরা চালু', .8, theater, () => { live = !live; camFailed = 0; });
   handBtn = button('হাত চালু', .8, theater, () => { handsOn = !handsOn; camFailed = handFail = 0; if (handsOn) useHands(); });
@@ -779,6 +785,7 @@ function init() {
   ring.renderOrder = dot.renderOrder = 10;
   reticle.add(ring, dot);
   camera.add(reticle);
+  makePlaceMenu();
   makeHandRig();
   layout();
 
@@ -835,7 +842,7 @@ function gaze(now) {
   scene.updateMatrixWorld(true);
   if (handFrame(now)) { reticle.visible = false; return; }
   ray.set(headPos, fwd);
-  const hit = moveUntil || mode === 'touch' ? null : ray.intersectObjects(buttons.filter(b => b.visible))[0];
+  const hit = moveUntil || mode === 'touch' ? null : ray.intersectObjects(pressable())[0];
   setTarget(hit ? hit.object : null, now);
   const p = target && !fired ? Math.min(1, (now - since) / 1200) : 0;
   const d = hit ? hit.distance * .97 : 2.4;
@@ -850,7 +857,7 @@ function press() { if (target && !fired) { fired = true; target.userData.action(
 function tapAt(x, y) {
   const r = renderer.domElement.getBoundingClientRect();
   ray.setFromCamera({ x: (x - r.left) / r.width * 2 - 1, y: 1 - (y - r.top) / r.height * 2 }, camera);
-  const hit = ray.intersectObjects(buttons.filter(b => b.visible))[0];
+  const hit = ray.intersectObjects(pressable())[0];
   if (hit) hit.object.userData.action();
 }
 
@@ -927,14 +934,20 @@ function frame(now) {
   }
   applyBg(seeing);
   sky.position.copy(headPos);
-  sky.rotation.y = world.rotation.y;
+  const shown = shownBg(), key = shown.startsWith('place:') ? shown.slice(6) : null;
+  sky.rotation.y = world.rotation.y + turnAngle() * DEG;
+  sky.material.color.setScalar(key && PLACES[key].dim || 1);
+  if (cinema !== (key === 'cinema')) { cinema = !cinema; layout(); }
+  turnBtns.forEach(b => { b.visible = !!key && menuOn && !placeMenu.visible; });
+  myRoomBtn.userData.label(panos.scan || !panos.photo ? (panos.scan ? 'আমার ঘর' : 'ঘর স্ক্যান নেই') : 'HDRI ঘর');
   grid.position.y = headPos.y < .5 ? headPos.y - 1.6 : 0;
   grid.visible = !seeing && shownBg() === 'dark';
-  bgBtn.userData.label(NAMES[shownBg()]);
   camBtn.userData.label(live ? 'ক্যামেরা বন্ধ' : 'ক্যামেরা চালু');
   handBtn.userData.label(handsOn ? 'হাত বন্ধ' : 'হাত চালু');
   $('rec').style.display = stream ? 'block' : 'none';
-  showStatus(camFailed && now - camFailed < 4000 ? 'ক্যামেরা পাওয়া যায়নি'
+  showStatus(loading ? loading
+    : flash && performance.now() < flashUntil ? flash
+    : camFailed && now - camFailed < 4000 ? 'ক্যামেরা পাওয়া যায়নি'
     : handFail && performance.now() - handFail < 6000 ? 'হাত ট্র্যাকিং চালু হলো না'
     : handsOn && tracker.state === 'loading' ? 'হাতের মডেল নামছে…'
     : mode === 'gyro' && !ori && now - startAt > 2500 ? 'সেন্সর পাওয়া যায়নি' : '');
@@ -970,7 +983,7 @@ function begin(m) {
   $('setup').hidden = true;
   $('stage').style.display = 'block';
   handsOn = m !== 'touch' && $('handsPref').checked;
-  handFail = 0; dropHand(); hideHand(); setMenu(true); layout();
+  handFail = 0; dropHand(); hideHand(); showMenu(false); setMenu(true); layout();
   if (handsOn) useHands();
   if (m !== 'xr') {
     navigator.wakeLock?.request('screen').then(l => { wake = l; }).catch(() => {});
@@ -999,7 +1012,7 @@ function stop() {
   running = false;
   live = false;
   handsOn = false;
-  dropHand(); hideHand(); setMenu(true);
+  dropHand(); hideHand(); showMenu(false); setMenu(true);
   camOff();
   $('rec').style.display = 'none';
   if (media?.video) media.el.pause();
@@ -1312,25 +1325,73 @@ function readResult(r) {
 
 /* ---- ভার্চুয়াল হাত, পয়েন্টার ও কাজ ---- */
 const BONES = [[0, 1], [1, 2], [2, 3], [3, 4], [0, 5], [5, 6], [6, 7], [7, 8], [5, 9], [9, 10], [10, 11], [11, 12], [9, 13], [13, 14], [14, 15], [15, 16], [13, 17], [17, 18], [18, 19], [19, 20], [0, 17]];
-let handRig, cursor, cursorDot, beam, skin, handBtn, grab = null, acted = 'none', openSince = 0, lastClick = 0, menuOn = true;
-const joints = [], bones = [];
+let handRig, cursor, cursorDot, beam, skin, handBtn, cuff, band, grab = null, acted = 'none', openSince = 0, lastClick = 0, menuOn = true;
+const joints = [], bones = [], jointRims = [], boneRims = [];
+/* কার্টুন হাতের মাপ: তালুর দৈর্ঘ্যের তুলনায় প্রতিটি গাঁটের পুরুত্ব */
+const RAD = [.3, .25, .2, .175, .16, .2, .17, .15, .14, .2, .175, .155, .145, .19, .165, .145, .135, .17, .145, .13, .12];
+const SEGS = [...BONES.filter(([i, j]) => j === i + 1 && i > 0), [0, 1], [0, 5], [0, 9], [0, 13], [0, 17], [1, 5], [5, 9], [9, 13], [13, 17]];
+const RIM = .045;
 const UP = new THREE.Vector3(0, 1, 0), along = new THREE.Vector3(), goal = new THREE.Vector3(), aim = new THREE.Vector3(), aimLocal = new THREE.Vector3(), camQ = new THREE.Quaternion();
+function matcap(base, shade, light) { /* কার্টুন ধরনের আলো-ছায়া */
+  const c = document.createElement('canvas'); c.width = c.height = 128;
+  const g = c.getContext('2d'), dot = (x, y, rx, ry, col) => { g.fillStyle = col; g.beginPath(); g.ellipse(x, y, rx, ry, -.7, 0, 2 * Math.PI); g.fill(); };
+  g.fillStyle = shade; g.fillRect(0, 0, 128, 128);
+  dot(55, 52, 56, 56, base);
+  dot(42, 38, 16, 11, light);
+  const t = new THREE.CanvasTexture(c); t.colorSpace = THREE.SRGBColorSpace;
+  return new THREE.MeshMatcapMaterial({ matcap: t, transparent: true }); /* transparent: সব বোতামের পরে আঁকা হয় */
+}
 function makeHandRig() {
   handRig = new THREE.Group(); handRig.visible = false;
   cursor = new THREE.Group(); cursor.visible = false;
-  skin = new THREE.MeshBasicMaterial({ color: 0xdfe8ff, transparent: true, opacity: .55, depthTest: false, depthWrite: false });
+  skin = matcap('#ffc795', '#e39a68', '#ffe9d2');
+  const sleeve = matcap('#3f7fe0', '#2955a5', '#a9c9ff'), white = matcap('#f4f4f8', '#c3c6d6', '#ffffff');
+  const rim = new THREE.MeshBasicMaterial({ color: 0x3a2116, side: THREE.BackSide, transparent: true });
   const faint = new THREE.MeshBasicMaterial({ color: 0x9fc3ff, transparent: true, opacity: .25, depthTest: false, depthWrite: false });
-  const ball = new THREE.SphereGeometry(1, 10, 8), rod = new THREE.CylinderGeometry(1, 1, 1, 8, 1, true);
-  const part = (geo, mat, list) => { const m = new THREE.Mesh(geo, mat); m.renderOrder = 11; list?.push(m); handRig.add(m); return m; };
-  for (let i = 0; i < 21; i++) part(ball, skin, joints);
-  BONES.forEach(() => part(rod, skin, bones));
-  beam = part(rod, faint);
+  const part = (geo, mat, list) => { const m = new THREE.Mesh(geo, mat); m.renderOrder = 11; m.frustumCulled = false; list?.push(m); handRig.add(m); return m; };
+  /* হাত আঁকার ঠিক আগে গভীরতা মুছে দেওয়া: হাত সবার ওপরে থাকে, আর নিজের আঙুলগুলো সামনে-পেছনে ঠিক দেখায় */
+  const wipe = part(new THREE.PlaneGeometry(.001, .001), new THREE.MeshBasicMaterial({ transparent: true, opacity: 0, depthWrite: false }));
+  wipe.renderOrder = 10.9; wipe.position.z = -1;
+  wipe.onBeforeRender = r => { r.state.buffers.depth.setMask(true); r.clearDepth(); };
+  const ball = new THREE.SphereGeometry(1, 16, 12);
+  for (let i = 0; i < 21; i++) { part(ball, skin, joints); part(ball, rim, jointRims); }
+  SEGS.forEach(([i, j]) => {
+    part(new THREE.CylinderGeometry(RAD[j] / RAD[i], 1, 1, 16, 1, true), skin, bones);
+    part(new THREE.CylinderGeometry((RAD[j] + RIM) / (RAD[i] + RIM), 1, 1, 16, 1, true), rim, boneRims);
+  });
+  const tube = new THREE.CylinderGeometry(1, 1, 1, 24);
+  cuff = [part(tube, sleeve), part(tube, rim)];
+  band = [part(tube, white), part(tube, rim)];
+  beam = part(new THREE.CylinderGeometry(1, 1, 1, 8, 1, true), faint);
   const flat = color => new THREE.MeshBasicMaterial({ color, depthTest: false, transparent: true });
   const ring = new THREE.Mesh(new THREE.RingGeometry(.026, .036, 32), flat(0xffffff));
   cursorDot = new THREE.Mesh(new THREE.CircleGeometry(.026, 32), flat(0x6ea8ff));
   ring.renderOrder = cursorDot.renderOrder = 12;
   cursor.add(ring, cursorDot);
   camera.add(handRig, cursor);
+}
+const from = new THREE.Vector3(), to = new THREE.Vector3(), arm = new THREE.Vector3();
+function dressHand() { /* গাঁটের অবস্থান থেকে আঙুল, তালু আর হাতার কাফ বসানো */
+  const d = (i, j) => along.subVectors(joints[i].position, joints[j].position).length();
+  const P = Math.max(d(0, 9), d(0, 5), d(5, 17) * 1.4, 1e-4); /* কাত হাতেও পুরুত্ব ঠিক রাখতে */
+  joints.forEach((m, i) => {
+    m.scale.setScalar(RAD[i] * P);
+    jointRims[i].position.copy(m.position); jointRims[i].scale.setScalar((RAD[i] + RIM) * P);
+  });
+  SEGS.forEach(([i, j], n) => {
+    stretch(bones[n], joints[i].position, joints[j].position, RAD[i] * P);
+    stretch(boneRims[n], joints[i].position, joints[j].position, (RAD[i] + RIM) * P);
+  });
+  arm.subVectors(joints[0].position, joints[9].position).normalize();
+  const put = (pair, a, b, r) => {
+    from.set(joints[0].position.x + arm.x * a * P, joints[0].position.y + arm.y * a * P, joints[0].position.z + arm.z * a * P);
+    to.set(joints[0].position.x + arm.x * b * P, joints[0].position.y + arm.y * b * P, joints[0].position.z + arm.z * b * P);
+    stretch(pair[0], from, to, r * P);
+    pair[1].position.copy(pair[0].position); pair[1].quaternion.copy(pair[0].quaternion);
+    pair[1].scale.set((r + RIM) * P, pair[0].scale.y + RIM * P, (r + RIM) * P);
+  };
+  put(cuff, .3, .8, .37);
+  put(band, .16, .34, .42);
 }
 function stretch(m, a, b, r) {
   along.subVectors(b, a);
@@ -1341,6 +1402,7 @@ function stretch(m, a, b, r) {
 }
 function setMenu(on) { menuOn = on; [...bar, camBtn, handBtn].forEach(b => { b.visible = on; }); if (mode === 'touch') handBtn.visible = false; }
 function toggleMenu() {
+  if (placeMenu.visible) { showMenu(false); navigator.vibrate?.(40); return; }
   const look = headPose(), off = look.yaw - world.rotation.y - theater.rotation.y;
   if (!menuOn || Math.abs(Math.atan2(Math.sin(off), Math.cos(off))) > 35 * DEG) {
     theater.rotation.set(Math.max(-.4, Math.min(.6, look.pitch)), look.yaw - world.rotation.y, 0);
@@ -1362,17 +1424,16 @@ function handFrame(now) {
 
   const a = hand.aspect, tx = a >= 1 ? LONG_TAN : LONG_TAN * a, ty = a >= 1 ? LONG_TAN / a : LONG_TAN;
   /* লাইভ ক্যামেরা চালু: আসল হাতের ওপরেই বসে। বন্ধ: কম নাড়ালেই দূরে পৌঁছায় */
-  const through = camMesh.visible, D = through ? 17.5 : 1.2, G = through ? 1 : 1.6, size = D * .006;
+  const through = camMesh.visible, D = through ? 17.5 : 1.2, G = through ? 1 : 1.6, size = D * .006; /* size: রশ্মির মাপ */
   /* বোতামগুলো নিচের দিকে, তাই পয়েন্টার একটু নামানো: হাত ফ্রেমের ভেতরে থেকেই পৌঁছায় */
   const k = hand.pts[5], ku = .5 + (k.x - .5) * G, kv = .5 + (k.y - .5) * G + (through ? 0 : .12);
   const appear = !handRig.visible;
   hand.pts.forEach((p, i) => {
-    const d = through ? D : D * (1 + (p.z - k.z) * tx);
+    const d = D * (1 + (p.z - k.z) * tx); /* গভীরতা দিলে পর্দায় অবস্থান বদলায় না */
     goal.set((ku + p.x - k.x - .5) * 2 * tx * d, (.5 - (kv + p.y - k.y)) * 2 * ty * d, -d);
     if (appear) joints[i].position.copy(goal); else joints[i].position.lerp(goal, .5);
-    joints[i].scale.setScalar(size * 1.35);
   });
-  BONES.forEach(([i, j], n) => stretch(bones[n], joints[i].position, joints[j].position, size));
+  dressHand();
   handRig.visible = cursor.visible = true;
 
   /* পয়েন্টার: চোখ থেকে তর্জনীর গোড়া বরাবর রেখা। চিমটির সময় এই বিন্দু প্রায় নড়ে না */
@@ -1380,8 +1441,8 @@ function handFrame(now) {
   camera.getWorldQuaternion(camQ);
   aim.copy(aimLocal).applyQuaternion(camQ);
   ray.set(headPos, aim);
-  const hit = ray.intersectObjects(buttons.filter(b => b.visible))[0];
-  const onScreen = hit ? null : ray.intersectObject(screenMesh)[0];
+  const hit = ray.intersectObjects(pressable())[0];
+  const onScreen = hit || !screenMesh.visible ? null : ray.intersectObject(screenMesh)[0];
   const dist = hit ? hit.distance * .98 : onScreen ? onScreen.distance * .98 : 2.4;
   cursor.position.copy(aimLocal).multiplyScalar(through ? Math.min(dist, D) : dist);
   cursor.scale.setScalar(dist / 2.4);
@@ -1406,7 +1467,7 @@ function handFrame(now) {
     p = Math.min(1, (t - openSince) / 900);
     if (p >= 1) { openSince = 0; toggleMenu(); }
   }
-  skin.opacity = g === 'pinch' || g === 'fist' ? .95 : .55;
+  skin.color.setHex(g === 'pinch' || g === 'fist' ? 0xc4ffcf : 0xffffff);
   cursorDot.scale.setScalar(Math.max(.001, g === 'pinch' || g === 'fist' ? 1 : p));
   return true;
 }
@@ -1426,6 +1487,22 @@ async function openTest() {
   if (!await camOn()) { if (testing) $('handInfo').textContent = NO_CAM; return; }
   requestAnimationFrame(testTick);
 }
+function drawHand(g, pts, W, H, pressed) { /* পরীক্ষার পর্দায়ও কার্টুন হাত */
+  const X = i => pts[i].x * W, Y = i => pts[i].y * H, d = (i, j) => Math.hypot(X(i) - X(j), Y(i) - Y(j));
+  const P = Math.max(d(0, 9), d(0, 5), d(5, 17) * 1.4), fill = pressed ? '#a6eeb0' : '#ffc795';
+  g.lineCap = g.lineJoin = 'round';
+  const chain = (ids, width, closed) => {
+    for (const [extra, color] of [[RIM, '#3a2116'], [0, fill]]) {
+      g.strokeStyle = g.fillStyle = color;
+      g.lineWidth = (width + extra) * 2 * P;
+      g.beginPath(); ids.forEach((i, n) => n ? g.lineTo(X(i), Y(i)) : g.moveTo(X(i), Y(i)));
+      if (closed) { g.closePath(); g.fill(); }
+      g.stroke();
+    }
+  };
+  chain([0, 1, 5, 9, 13, 17], .19, true);
+  [[1, 2, 3, 4], [5, 6, 7, 8], [9, 10, 11, 12], [13, 14, 15, 16], [17, 18, 19, 20]].forEach(f => chain(f, RAD[f[2]], false));
+}
 function testTick() {
   if (!testing) return;
   requestAnimationFrame(testTick);
@@ -1437,10 +1514,9 @@ function testTick() {
   g.drawImage(camVideo, 0, 0, W, H);
   const seen = hand.pts && performance.now() - hand.seen < 400;
   if (seen) {
-    g.strokeStyle = hand.gesture === 'pinch' || hand.gesture === 'fist' ? '#5dff9a' : '#fff'; g.lineWidth = 4;
-    BONES.forEach(([i, j]) => { g.beginPath(); g.moveTo(hand.pts[i].x * W, hand.pts[i].y * H); g.lineTo(hand.pts[j].x * W, hand.pts[j].y * H); g.stroke(); });
-    g.fillStyle = '#6ea8ff';
-    g.beginPath(); g.arc(hand.pts[5].x * W, hand.pts[5].y * H, 9, 0, 2 * Math.PI); g.fill();
+    drawHand(g, hand.pts, W, H, hand.gesture === 'pinch' || hand.gesture === 'fist');
+    g.fillStyle = '#2f6fe4';
+    g.beginPath(); g.arc(hand.pts[5].x * W, hand.pts[5].y * H, 8, 0, 2 * Math.PI); g.fill();
   }
   $('handInfo').textContent = GESTURES[seen ? hand.gesture : 'none'] + ' · ' + Math.round(tracker.ms) + ' ms · ' + tracker.note;
 }
@@ -1456,6 +1532,252 @@ $('handsPref').onchange = () => { try { localStorage.setItem('hands', $('handsPr
 $('handTestBtn').onclick = openTest;
 $('handClose').onclick = closeTest;
 handState();
+
+/* ---------- ধাপ ৫: আসল ৩৬০° ছবির জায়গা ---------- */
+const PH = (ph, by) => ({ ph, by });
+const WM = file => ({ file });
+const WIDE = file => ({ file, wide: true }); /* ৩৬০° নয়, চওড়া আসল ছবি */
+const PLACES = {
+  cinema: { name: 'সিনেমা হল', dim: .42, items: [PH('cinema_hall', 'Sergej Majboroda'), PH('theater_02', 'Oliksiy Yakovlyev'), PH('theater_01', 'Oliksiy Yakovlyev'), PH('pretville_cinema', '')] },
+  snow: { name: 'বরফের দেশ', items: [PH('snowy_field', 'Andreas Mischok'), PH('snowy_hillside', 'Andreas Mischok'), PH('snowy_park_01', 'Oliksiy Yakovlyev'), PH('snowy_forest_path_02', 'Oliksiy Yakovlyev')] },
+  night: { name: 'রাতের আকাশ', items: [WM('File:Sandsloot - Panorama (Greg Zaal via Poly Haven).jpg')] },
+  wall: { name: 'চীনের মহাপ্রাচীর', items: [{ file: 'File:Mutianyu – Panorama (Greg Zaal via Poly Haven).jpg', ph: 'mutianyu', by: 'Greg Zaal' }],
+    find: ['Great Wall of China', /great.?wall|mutianyu|badaling|jinshanling|simatai|长城/i],
+    wide: [WIDE('File:The Mutianyu section of the Great Wall of China.jpg'), WIDE('File:Great Wall of China July 2006.JPG')] },
+  petra: { name: 'পেত্রা', find: ['Petra Jordan', /\bpetra\b|khazneh|nabat/i],
+    wide: [WIDE('File:Petra, Jordan -The Treasury.JPG'), WIDE('File:Al-Khazneh (The Treasury), Petra, Jordan.jpg')] },
+  christ: { name: 'ক্রাইস্ট দ্য রিডিমার', find: ['Corcovado Cristo Redentor', /corcovado|cristo.?redentor|christ.?the.?redeemer/i],
+    wide: [WIDE('File:Christ on Corcovado mountain.JPG'), WIDE('File:Christ the Redeemer-(Corcovado) side view.jpg')] },
+  machu: { name: 'মাচু পিচু', find: ['Machu Picchu', /machu.?pic/i],
+    wide: [WIDE('File:Foto Panoramica de Machu Picchu.jpg'), WIDE('File:Panorama of Machu Picchu.jpg')] },
+  chichen: { name: 'চিচেন ইৎজা', find: ['Chichen Itza', /chich[eé]n|kukulc/i],
+    wide: [WIDE('File:Chichen Itza 3.jpg'), WIDE('File:Chichen-Itza.jpg')] },
+  colosseum: { name: 'কলোসিয়াম', items: [{ file: 'File:Colosseum – Panorama (Greg Zaal and Rico Cilliers via Poly Haven).jpg', ph: 'colosseum', by: 'Greg Zaal, Rico Cilliers' }],
+    find: ['Colosseum Rome', /colosseum|colosseo|coliseum/i] },
+  taj: { name: 'তাজমহল', items: [WM('File:Taj Mahal 360° View.jpg')], find: ['Taj Mahal', /taj.?mahal/i],
+    wide: [WIDE('File:Taj Mahal-panorama.jpg')] },
+};
+const WIKI = 'https://commons.wikimedia.org/w/api.php?origin=*&action=query&format=json&formatversion=2&prop=imageinfo'
+  + '&iiprop=url%7Csize%7Cextmetadata&iiextmetadatafilter=Artist%7CLicenseShortName%7CCategories%7CImageDescription&iiurlwidth=3840';
+const idOf = item => item.file || 'ph:' + item.ph;
+const lists = {}, credits = {};
+let placeNo = 0, loading = '', flash = '', flashUntil = 0, problem = '';
+
+const ls = (k, v) => { try { if (v === undefined) return localStorage.getItem(k); localStorage.setItem(k, v); } catch (e) {} return null; };
+
+async function getJSON(url) {
+  const stop = new AbortController(), timer = setTimeout(() => stop.abort(), 20000);
+  try {
+    const r = await fetch(url, { signal: stop.signal });
+    if (!r.ok) throw new Error('HTTP ' + r.status);
+    return await r.json();
+  } finally { clearTimeout(timer); }
+}
+/* বড় ছবি: কতটুকু নামল দেখানো, আর ৩০ সেকেন্ড কিছু না এলে থামা */
+async function getBlob(url, progress) {
+  const stop = new AbortController();
+  let timer = 0;
+  const wait = () => { clearTimeout(timer); timer = setTimeout(() => stop.abort(), 30000); };
+  try {
+    wait();
+    const r = await fetch(url, { signal: stop.signal });
+    if (!r.ok) throw new Error('HTTP ' + r.status);
+    const total = +r.headers.get('content-length') || 0;
+    if (!r.body) return await r.blob();
+    const reader = r.body.getReader(), parts = [];
+    let got = 0, step = 0;
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      parts.push(value); got += value.length; wait();
+      if (got - step > 200000) { step = got; progress(total ? Math.min(99, Math.round(got / total * 100)) + '%' : (got / 1048576).toFixed(1) + ' MB'); }
+    }
+    return new Blob(parts, { type: 'image/jpeg' });
+  } finally { clearTimeout(timer); }
+}
+const plain = html => (new DOMParser().parseFromString(html || '', 'text/html').body.textContent || '').replace(/\s+/g, ' ').trim().slice(0, 60);
+
+/* Wikimedia Commons-এ খুঁজে শুধু আসল ৩৬০° (২:১) ছবি রাখা */
+async function find360([query, must]) {
+  const found = new Map();
+  for (const words of [query + ' 360', query + ' equirectangular']) {
+    const j = await getJSON(WIKI + '&generator=search&gsrnamespace=6&gsrlimit=30&gsrsearch=' + encodeURIComponent(words + ' filetype:bitmap'));
+    for (const p of (j.query?.pages || []).sort((a, b) => a.index - b.index)) {
+      const i = p.imageinfo?.[0];
+      if (!i || i.width < 2000 || Math.abs(i.width / i.height - 2) > .02) continue;
+      const meta = i.extmetadata || {}, names = p.title + ' ' + (meta.Categories?.value || ''), all = names + ' ' + (meta.ImageDescription?.value || '');
+      if (!must.test(names) || !/360|equirect|spheric|photo.?sphere|esf[eé]ric/i.test(all)) continue;
+      if (/little.?planet|tiny.?planet|render|drawing|cubemap|\bmap\b|model/i.test(p.title)) continue;
+      found.set(p.title, { file: p.title });
+    }
+  }
+  return [...found.values()].slice(0, 6);
+}
+async function candidates(key) {
+  if (lists[key]) return lists[key];
+  const P = PLACES[key];
+  let found = [], ok = true;
+  if (P.find) { try { found = await find360(P.find); } catch (e) { ok = false; } }
+  const list = [...(P.items || []), ...found.filter(f => !(P.items || []).some(x => x.file === f.file)), ...(P.wide || [])];
+  if (ok) lists[key] = list; /* খোঁজা ব্যর্থ হলে পরে আবার চেষ্টা */
+  return list;
+}
+
+/* চওড়া ছবিকে গোলকের সামনের দিকে বসানো, চারপাশে ওই ছবিরই ঝাপসা আলো */
+function compose(img) {
+  const W = 4096, H = 2048, c = document.createElement('canvas'), tiny = document.createElement('canvas');
+  c.width = W; c.height = H; tiny.width = 48; tiny.height = 24;
+  tiny.getContext('2d').drawImage(img, 0, 0, 48, 24);
+  const g = c.getContext('2d');
+  g.imageSmoothingQuality = 'high';
+  [W / 4 - W, W / 4].forEach(x => g.drawImage(tiny, x, 0, W, H)); /* জোড়ের দাগ পেছনে থাকে */
+  g.fillStyle = 'rgba(0,0,0,.6)'; g.fillRect(0, 0, W, H);
+  const a = img.width / img.height, span = Math.min(150, 85 * a), w = span / 360 * W, h = w / a;
+  g.drawImage(img, .75 * W - w / 2, (H - h) / 2, w, h); /* .৭৫ = ঠিক সামনে */
+  return c;
+}
+async function download(item, progress) {
+  let url, credit, wide = !!item.wide;
+  const viaHaven = async () => {
+    credit = (item.by ? item.by + ' · ' : '') + 'Poly Haven (CC0)';
+    try { return (await getJSON('https://api.polyhaven.com/files/' + item.ph)).tonemapped.url; }
+    catch (e) { return 'https://dl.polyhaven.org/file/ph-assets/HDRIs/extra/Tonemapped%20JPG/' + item.ph + '.jpg'; }
+  };
+  let blob;
+  if (item.file) {
+    try {
+      const j = await getJSON(WIKI + '&titles=' + encodeURIComponent(item.file));
+      const i = j.query?.pages?.[0]?.imageinfo?.[0];
+      if (!i) throw new Error('ছবিটা পাওয়া যায়নি');
+      url = i.thumburl || i.url;
+      const meta = i.extmetadata || {};
+      credit = [plain(meta.Artist?.value), plain(meta.LicenseShortName?.value), 'Wikimedia Commons'].filter(Boolean).join(' · ');
+      if (Math.abs(i.width / i.height - 2) > .02) wide = true;
+      blob = await getBlob(url, progress);
+    } catch (e) { if (!item.ph) throw e; }
+  }
+  if (!blob) blob = await getBlob(await viaHaven(), progress);
+  const img = await createImageBitmap(blob, wide ? {} : { resizeWidth: 4096, resizeHeight: 2048, resizeQuality: 'high' });
+  let c;
+  if (wide) c = compose(img);
+  else { c = document.createElement('canvas'); c.width = 4096; c.height = 2048; c.getContext('2d').drawImage(img, 0, 0, 4096, 2048); }
+  img.close?.();
+  const shot = { id: idOf(item), credit, wide, canvas: c };
+  try {
+    const small = await new Promise(r => c.toBlob(r, 'image/jpeg', .9));
+    await store('readwrite', s => s.put({ id: shot.id, credit, wide, blob: small }, 'pl:' + shot.id));
+    navigator.storage?.persist?.().catch(() => {});
+  } catch (e) {} /* জায়গা না থাকলে জমা হবে না, দেখা যাবে */
+  return shot;
+}
+async function cached(id) {
+  try {
+    const s = await store('readonly', db => db.get('pl:' + id));
+    if (!s) return null;
+    const img = await createImageBitmap(s.blob), c = to2to1(img);
+    img.close?.();
+    return { id, credit: s.credit, wide: s.wide, canvas: c };
+  } catch (e) { return null; }
+}
+
+function tellPlace() {
+  const shown = shownBg(), key = shown.startsWith('place:') ? shown.slice(6) : null, cr = key && credits[key];
+  $('placeState').textContent = loading || problem || (cr ? PLACES[key].name + (cr.wide ? ' (চওড়া ছবি, ৩৬০° নয়)' : ' (৩৬০°)') + ' · ছবি: ' + cr.text : 'একটা জায়গা বাছুন। প্রথমবার ইন্টারনেট থেকে ছবি নামবে, পরে ফোনে জমা থাকবে।');
+  $('nextShot').hidden = !key;
+  [...$('places').children].forEach(b => b.setAttribute('aria-pressed', b.dataset.k === key));
+  if (creditPanel) creditPanel.userData.label(cr ? 'ছবি: ' + cr.text : '');
+}
+function note(text, bad) { flash = text; flashUntil = performance.now() + 5000; problem = bad ? text : ''; }
+
+async function showPlace(key, step = 0) {
+  const P = PLACES[key], no = ++placeNo, pick = ls('pick:' + key);
+  let only = false;
+  loading = P.name + ': ছবি খোঁজা হচ্ছে…'; problem = ''; tellPlace();
+  const progress = t => { if (no === placeNo) { loading = P.name + ': ছবি নামছে… ' + t; tellPlace(); } };
+  try {
+    let shot = !step && pick ? await cached(pick) : null;
+    if (!shot) {
+      const list = await candidates(key);
+      if (no !== placeNo) return;
+      const at = list.findIndex(c => idOf(c) === pick), first = at < 0 ? 0 : at + step;
+      only = !!step && list.length < 2;
+      for (let t = 0; t < list.length && !shot; t++) {
+        const item = list[(first + t) % list.length];
+        try { shot = await cached(idOf(item)) || await download(item, progress); } catch (e) {}
+        if (no !== placeNo) return;
+      }
+    }
+    if (no !== placeNo) return;
+    if (!shot) throw new Error();
+    for (const n of Object.keys(panos)) if (n.startsWith('place:') && n !== 'place:' + key) { delete panos[n]; skyTex[n]?.dispose(); delete skyTex[n]; }
+    credits[key] = { text: shot.credit, wide: shot.wide };
+    setPano('place:' + key, shot.canvas);
+    ls('pick:' + key, shot.id);
+    setBg('place:' + key);
+    if (only) note('এই জায়গার আর কোনো ছবি পাওয়া যায়নি।', true);
+    else note(P.name + (shot.wide ? ' · চওড়া ছবি (৩৬০° নয়)' : ' · ৩৬০°'));
+  } catch (e) {
+    if (no === placeNo) note(P.name + ': ছবি নামানো গেল না। ইন্টারনেট দেখে আবার চাপুন।', true);
+  }
+  if (no === placeNo) { loading = ''; drawChoices(); tellPlace(); }
+}
+function plainBg(n) { placeNo++; loading = problem = ''; setBg(n); tellPlace(); }
+
+/* ---- VR-এর ভেতরে "জায়গা" মেনু আর পটভূমি ঘোরানো ---- */
+let placeMenu, creditPanel, turnBtns = [], myRoomBtn;
+const pressable = () => buttons.filter(b => b.visible && b.parent.visible);
+const turnKey = () => 'turn:' + shownBg();
+let turnCache = { k: '', v: 0 };
+function turnAngle() {
+  const k = turnKey();
+  if (turnCache.k !== k) turnCache = { k, v: +ls(k) || 0 };
+  return turnCache.v;
+}
+function turn(deg) {
+  const v = (turnAngle() + deg + 360) % 360;
+  turnCache.v = v; ls(turnKey(), v);
+}
+function showMenu(open) {
+  placeMenu.visible = open;
+  screenMesh.visible = !open;
+  [...bar, camBtn, handBtn].forEach(b => { b.visible = !open && menuOn; });
+  if (mode === 'touch') handBtn.visible = false;
+}
+function makePlaceMenu() {
+  placeMenu = new THREE.Group(); placeMenu.visible = false; theater.add(placeMenu);
+  const back = panel(2.72, 2.24, 544, (g, w, h) => box(g, w, h, 30, 'rgba(8,12,22,.9)'));
+  back.position.set(0, -.05, -2.23); placeMenu.add(back);
+  const place = (label, col, row, action, w = .82) => {
+    const b = button(label, w, placeMenu, action);
+    b.position.set((col - 1) * .87, .84 - row * .33, -2.2);
+    return b;
+  };
+  Object.keys(PLACES).forEach((key, i) => place(PLACES[key].name, i % 3, Math.floor(i / 3), () => { showMenu(false); live = false; showPlace(key); }));
+  myRoomBtn = place('আমার ঘর', 1, 3, () => { const n = panos.scan ? 'scan' : panos.photo ? 'photo' : null; if (!n) return; showMenu(false); live = false; plainBg(n); });
+  place('অন্ধকার', 2, 3, () => { showMenu(false); live = false; plainBg('dark'); });
+  place('পরের ছবি', 0, 4, () => { const s = shownBg(); if (s.startsWith('place:')) { showMenu(false); showPlace(s.slice(6), 1); } });
+  place('বন্ধ করুন', 2, 4, () => showMenu(false));
+  let shown = '';
+  creditPanel = panel(2.5, .14, 1000, (g, w, h) => text(g, w, h, [shown], 26));
+  creditPanel.userData.label = t => { if (t !== shown) { shown = t; creditPanel.userData.redraw(); } };
+  creditPanel.position.set(0, -.99, -2.19); placeMenu.add(creditPanel);
+  turnBtns = [['◀', -1.08, 30], ['▶', 1.08, -30]].map(([label, x, deg]) => {
+    const b = button(label, .36, theater, () => turn(deg));
+    b.userData.x = x; b.visible = false;
+    return b;
+  });
+}
+
+/* ---- সেটআপ পেজ ---- */
+Object.keys(PLACES).forEach(key => {
+  const b = document.createElement('button');
+  b.type = 'button'; b.dataset.k = key; b.textContent = PLACES[key].name;
+  b.onclick = () => showPlace(key);
+  $('places').append(b);
+});
+$('nextShot').onclick = () => { const s = shownBg(); if (s.startsWith('place:')) showPlace(s.slice(6), 1); };
+if (bg.startsWith('place:') && PLACES[bg.slice(6)]) showPlace(bg.slice(6));
+else tellPlace();
 
 /* ---------- শুরু ---------- */
 try {
