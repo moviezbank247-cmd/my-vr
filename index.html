@@ -659,7 +659,7 @@ function around(obj, yaw, dist) {
   obj.rotation.y = yaw;
   world.add(obj);
 }
-let bar = [];
+let bar = [], extras = [], gameBtn, sizeBar, seekBar;
 let cinema = false;
 function layout() {
   let w = 2.4, h = w / aspect;
@@ -672,14 +672,20 @@ function layout() {
   }
   screenMesh.scale.set(w, h, 1);
   screenMesh.position.set(0, y, z);
+  bend(w, -z);
   let x = -bar.reduce((a, b) => a + b.geometry.parameters.width + .05, -.05) / 2;
   bar.forEach(b => {
     const bw = b.geometry.parameters.width;
     b.position.set(x + bw / 2, low - .22, -2.45);
     x += bw + .05;
   });
-  camBtn.position.set(mode === 'touch' ? 0 : -.43, low - .53, -2.45);
-  handBtn.position.set(.43, low - .53, -2.45);
+  const touch = mode === 'touch';
+  camBtn.position.set(touch ? -.43 : -.86, low - .53, -2.45);
+  handBtn.position.set(0, low - .53, -2.45);
+  gameBtn.position.set(touch ? .43 : .86, low - .53, -2.45);
+  sizeBar.position.set(-.65, low - .8, -2.45);
+  seekBar.position.set(.65, low - .8, -2.45);
+  turnBtns.forEach(b => { b.userData.x = Math.sign(b.userData.x) * 1.5; });
   turnBtns.forEach(b => b.position.set(b.userData.x, low - .53, -2.45));
   statusPanel.position.set(0, cinema ? .75 : .1 + h / 2 + .2, -2.45);
 }
@@ -738,8 +744,15 @@ function init() {
   box(wg, 960, 540, 40, 'rgba(20,26,40,.94)');
   text(wg, 960, 540, ['স্বাগতম', 'হাত তুলুন, চিমটি দিলে ক্লিক', 'খোলা তালু ধরে রাখলে মেনু', 'জানালার ওপর মুঠো করে সরান'], 46);
   welcomeTex = canvasTex(wc);
-  screenMesh = new THREE.Mesh(new THREE.PlaneGeometry(1, 1), new THREE.MeshBasicMaterial({ map: welcomeTex, transparent: true }));
+  screenMesh = new THREE.Mesh(new THREE.PlaneGeometry(1, 1, 48, 1), new THREE.MeshBasicMaterial({ map: welcomeTex, transparent: true }));
   theater.add(screenMesh);
+  /* পেছনে তিন স্তর: জানালার পুরুত্ব */
+  [0x39496b, 0x222c44, 0x121827].forEach((color, i) => {
+    const slab = new THREE.Mesh(screenMesh.geometry, new THREE.MeshBasicMaterial({ color }));
+    slab.scale.set(1.012 + i * .006, 1.02 + i * .01, 1);
+    slab.position.z = -.018 * (i + 1);
+    screenMesh.add(slab);
+  });
 
   statusPanel = panel(2, .2, 1000, (g, w, h) => {
     box(g, w, h, 30, 'rgba(120,80,10,.95)');
@@ -760,6 +773,12 @@ function init() {
   camBtn = button('ক্যামেরা চালু', .8, theater, () => { live = !live; camFailed = 0; });
   handBtn = button('হাত চালু', .8, theater, () => { handsOn = !handsOn; camFailed = handFail = 0; if (handsOn) useHands(); });
 
+  gameBtn = button('🎯 খেলা', .8, theater, startGame);
+  sizeBar = slider('মাপ', theater, () => (size - .6) / 1.2, u => { size = .6 + u * 1.2; layout(); });
+  seekBar = slider('ভিডিও', theater,
+    () => media?.video && media.el.duration ? media.el.currentTime / media.el.duration : 0,
+    u => { if (media?.video && media.el.duration) media.el.currentTime = u * media.el.duration; });
+  extras = [gameBtn, sizeBar, seekBar];
   const tilt = -55 * DEG, d = 1.6;
   [['সামনে আনুন', -.36, recenter], ['বের হন', .36, leave]].forEach(([label, x, fn]) => {
     const b = button(label, .62, below, fn);
@@ -796,9 +815,8 @@ function init() {
   });
   renderer.xr.addEventListener('sessionend', stop);
   /* VR কন্ট্রোল: পর্দায় ট্যাপ (বা VR বক্সের বোতাম) = select */
-  const hand = renderer.xr.getController(0);
-  hand.addEventListener('select', press);
-  scene.add(hand);
+  makeControllers();
+  makeGame();
   renderer.setAnimationLoop(frame);
 }
 
@@ -840,7 +858,7 @@ function setTarget(obj, now) {
 }
 function gaze(now) {
   scene.updateMatrixWorld(true);
-  if (handFrame(now)) { reticle.visible = false; return; }
+  if (handFrame(now) || controllerFrame(now)) { reticle.visible = false; return; }
   ray.set(headPos, fwd);
   const hit = moveUntil || mode === 'touch' ? null : ray.intersectObjects(pressable())[0];
   setTarget(hit ? hit.object : null, now);
@@ -859,6 +877,7 @@ function tapAt(x, y) {
   ray.setFromCamera({ x: (x - r.left) / r.width * 2 - 1, y: 1 - (y - r.top) / r.height * 2 }, camera);
   const hit = ray.intersectObjects(pressable())[0];
   if (hit) hit.object.userData.action();
+  else if (game.on) strike(ray.ray);
 }
 
 function applyMedia() {
@@ -954,6 +973,8 @@ function frame(now) {
 
   const sec = String(Math.floor(Date.now() / 1000));
   if (sec !== lastSec) { lastSec = sec; clockPanel.userData.redraw(); }
+  gameFrame(now);
+  sizeBar.userData.refresh(); seekBar.userData.refresh();
   gaze(now);
   if (!running) return;
 
@@ -974,6 +995,7 @@ function frame(now) {
 
 /* ---------- চালু ও বন্ধ ---------- */
 function prime() { /* ট্যাপের সাথে সাথেই যা করতে হয় */
+  audioOn();
   if (media?.video) media.el.play().catch(() => {});
 }
 function begin(m) {
@@ -1010,6 +1032,7 @@ function leave() {
 }
 function stop() {
   running = false;
+  endGame();
   live = false;
   handsOn = false;
   dropHand(); hideHand(); showMenu(false); setMenu(true);
@@ -1400,7 +1423,7 @@ function stretch(m, a, b, r) {
   m.scale.set(r, len, r);
   m.quaternion.setFromUnitVectors(UP, along.normalize());
 }
-function setMenu(on) { menuOn = on; [...bar, camBtn, handBtn].forEach(b => { b.visible = on; }); if (mode === 'touch') handBtn.visible = false; }
+function setMenu(on) { menuOn = on; [...bar, camBtn, handBtn, ...extras].forEach(b => { b.visible = on; }); if (mode === 'touch') handBtn.visible = false; }
 function toggleMenu() {
   if (placeMenu.visible) { showMenu(false); navigator.vibrate?.(40); return; }
   const look = headPose(), off = look.yaw - world.rotation.y - theater.rotation.y;
@@ -1414,6 +1437,7 @@ function hideHand() {
   if (handRig.visible) setTarget(null, 0); /* তাকিয়ে-চাপা যেন সাথে সাথে চেপে না বসে */
   handRig.visible = cursor.visible = false;
   grab = null; acted = 'none'; openSince = 0;
+  release(hand);
 }
 /* প্রতি ফ্রেমে। হাত দেখা গেলে true, তখন তাকিয়ে-চাপা বন্ধ থাকে */
 function handFrame(now) {
@@ -1442,7 +1466,7 @@ function handFrame(now) {
   aim.copy(aimLocal).applyQuaternion(camQ);
   ray.set(headPos, aim);
   const hit = ray.intersectObjects(pressable())[0];
-  const onScreen = hit || !screenMesh.visible ? null : ray.intersectObject(screenMesh)[0];
+  const onScreen = hit || !theater.visible || !screenMesh.visible ? null : ray.intersectObject(screenMesh)[0];
   const dist = hit ? hit.distance * .98 : onScreen ? onScreen.distance * .98 : 2.4;
   cursor.position.copy(aimLocal).multiplyScalar(through ? Math.min(dist, D) : dist);
   cursor.scale.setScalar(dist / 2.4);
@@ -1454,7 +1478,7 @@ function handFrame(now) {
   if (g !== acted) {
     acted = g;
     grab = g === 'fist' && onScreen ? { yaw, pitch, y: theater.rotation.y, x: theater.rotation.x } : null;
-    openSince = g === 'open' ? t : 0;
+    openSince = g === 'open' && !game.on ? t : 0;
     if (g === 'pinch' && target && t - lastClick > 350) { lastClick = t; navigator.vibrate?.(25); target.userData.action(); }
   }
   if (grab && hand.raw === 'fist') { /* মুঠো খোলার মুহূর্তে জানালা যেন লাফ না দেয় */
@@ -1462,6 +1486,7 @@ function handFrame(now) {
     theater.rotation.y = grab.y + Math.atan2(Math.sin(yaw - grab.yaw), Math.cos(yaw - grab.yaw));
     theater.rotation.x = Math.max(-.6, Math.min(.9, grab.x + pitch - grab.pitch));
   }
+  if (game.on) handGame(g);
   let p = 0;
   if (openSince) {
     p = Math.min(1, (t - openSince) / 900);
@@ -1740,7 +1765,7 @@ function turn(deg) {
 function showMenu(open) {
   placeMenu.visible = open;
   screenMesh.visible = !open;
-  [...bar, camBtn, handBtn].forEach(b => { b.visible = !open && menuOn; });
+  [...bar, camBtn, handBtn, ...extras].forEach(b => { b.visible = !open && menuOn; });
   if (mode === 'touch') handBtn.visible = false;
 }
 function makePlaceMenu() {
@@ -1778,6 +1803,254 @@ Object.keys(PLACES).forEach(key => {
 $('nextShot').onclick = () => { const s = shownBg(); if (s.startsWith('place:')) showPlace(s.slice(6), 1); };
 if (bg.startsWith('place:') && PLACES[bg.slice(6)]) showPlace(bg.slice(6));
 else tellPlace();
+
+/* ---------- বাঁকানো জানালা ও স্লাইডার ---------- */
+function bend(w, R) {
+  const g = screenMesh.geometry, p = g.attributes.position, uv = g.attributes.uv;
+  for (let i = 0; i < p.count; i++) {
+    const a = (uv.getX(i) - .5) * w / R;
+    p.setX(i, Math.sin(a) * R / w);
+    p.setZ(i, (1 - Math.cos(a)) * R);
+  }
+  p.needsUpdate = true;
+  g.computeBoundingSphere(); g.computeBoundingBox();
+}
+function slider(label, parent, get, set) {
+  let v = -1;
+  const m = panel(1.2, .2, 576, (g, w, h) => {
+    box(g, w, h, h / 2, 'rgba(28,34,48,.92)');
+    g.fillStyle = '#fff'; g.font = '700 32px ' + FONT; g.textBaseline = 'middle'; g.textAlign = 'left';
+    g.fillText(label, 28, h / 2, 130);
+    g.fillStyle = '#55607a'; g.fillRect(172, h / 2 - 5, w - 212, 10);
+    g.fillStyle = '#6ea8ff'; g.fillRect(172, h / 2 - 5, (w - 212) * Math.max(0, v), 10);
+    g.beginPath(); g.arc(172 + (w - 212) * Math.max(0, v), h / 2, 22, 0, 2 * Math.PI); g.fill();
+  });
+  /* রশ্মি স্লাইডারের কোথায় লাগল তা মনে রাখা */
+  m.raycast = function (r, hits) {
+    const n = hits.length;
+    THREE.Mesh.prototype.raycast.call(this, r, hits);
+    if (hits.length > n) this.userData.u = hits[n].uv.x;
+  };
+  m.userData.slider = true;
+  m.userData.hot = () => {};
+  m.userData.action = () => set(Math.max(0, Math.min(1, (m.userData.u * 576 - 172) / (576 - 212))));
+  m.userData.refresh = () => { const n = Math.round(get() * 200) / 200; if (n !== v) { v = n; m.userData.redraw(); } };
+  parent.add(m); buttons.push(m);
+  return m;
+}
+
+/* ---------- কন্ট্রোলারের রশ্মি ---------- */
+const controllers = [];
+function aimFrom(c) {
+  ray.ray.origin.setFromMatrixPosition(c.matrixWorld);
+  ray.ray.direction.set(0, 0, -1).transformDirection(c.matrixWorld);
+}
+function makeControllers() {
+  const geo = new THREE.BufferGeometry().setFromPoints([new THREE.Vector3(), new THREE.Vector3(0, 0, -1)]);
+  [0, 1].forEach(i => {
+    const c = renderer.xr.getController(i);
+    const line = new THREE.Line(geo, new THREE.LineBasicMaterial({ color: 0x9fc3ff }));
+    line.visible = false; c.add(line); scene.add(c); controllers.push(c);
+    c.addEventListener('connected', e => { c.userData.pointer = line.visible = e.data.targetRayMode === 'tracked-pointer'; });
+    c.addEventListener('disconnected', () => { c.userData.pointer = line.visible = false; c.userData.drag = null; release(c); });
+    c.addEventListener('selectstart', () => {
+      if (!c.userData.pointer) return;
+      scene.updateMatrixWorld(true); aimFrom(c);
+      const hit = ray.intersectObjects(pressable())[0];
+      if (!hit) { if (game.on) take(c, ray.ray); return; }
+      if (hit.object.userData.slider) c.userData.drag = hit.object;
+      hit.object.userData.action();
+    });
+    c.addEventListener('selectend', () => { c.userData.drag = null; release(c); });
+    /* Cardboard-এর বোতাম: যেদিকে তাকিয়ে */
+    c.addEventListener('select', () => {
+      if (c.userData.pointer) return;
+      if (target) press();
+      else if (game.on) {
+        if (holds.has(c)) release(c, fwd.clone().multiplyScalar(5).setY(fwd.y * 5 + 1));
+        else { ray.set(headPos, fwd); take(c, ray.ray); }
+      }
+    });
+  });
+}
+function controllerFrame(now) {
+  let any = false, over = null;
+  for (const c of controllers) {
+    if (!c.userData.pointer) continue;
+    any = true; aimFrom(c);
+    const d = c.userData.drag;
+    if (d && ray.intersectObject(d).length) d.userData.action();
+    const hit = ray.intersectObjects(pressable())[0];
+    c.children[0].scale.z = hit ? hit.distance : 3;
+    if (hit) over = hit.object;
+  }
+  if (any) { setTarget(over, now); fired = true; }
+  return any;
+}
+
+/* ---------- ডেমো গেম: ধরা, ছোঁড়া, আঘাত ---------- */
+const game = { on: false, score: 0, end: 0, last: 0, shown: '' };
+const balls = [], marks = [], holds = new Map(), tips = new Map();
+let gameRoot, hud, hudPanel, again, ac = null;
+function audioOn() {
+  try { ac = ac || new (window.AudioContext || window.webkitAudioContext)(); ac.resume(); } catch (e) {}
+}
+function setXYZ(node, prefix, v) {
+  ['X', 'Y', 'Z'].forEach((k, i) => { node[prefix + k].value = v.getComponent(i); });
+}
+function sfx(pos, freq, dur = .15) {
+  if (!ac) return;
+  const o = ac.createOscillator(), g = ac.createGain(), p = ac.createPanner(), t = ac.currentTime;
+  p.panningModel = 'HRTF'; p.refDistance = 1;
+  if (p.positionX) setXYZ(p, 'position', pos); else p.setPosition(pos.x, pos.y, pos.z);
+  o.frequency.setValueAtTime(freq, t); o.frequency.exponentialRampToValueAtTime(freq / 2, t + dur);
+  g.gain.setValueAtTime(.4, t); g.gain.exponentialRampToValueAtTime(.001, t + dur);
+  o.connect(g).connect(p).connect(ac.destination);
+  o.start(t); o.stop(t + dur);
+}
+function hear() { /* শ্রোতা = মাথা */
+  const l = ac?.listener;
+  if (!l) return;
+  if (l.positionX) {
+    setXYZ(l, 'position', headPos); setXYZ(l, 'forward', fwd);
+    l.upX.value = 0; l.upY.value = 1; l.upZ.value = 0;
+  } else { l.setPosition(headPos.x, headPos.y, headPos.z); l.setOrientation(fwd.x, fwd.y, fwd.z, 0, 1, 0); }
+}
+function makeGame() {
+  gameRoot = new THREE.Group(); gameRoot.visible = false; scene.add(gameRoot);
+  const geo = new THREE.SphereGeometry(.09, 24, 16);
+  ['#ff5a5a', '#ffb23e', '#5dff9a', '#6ea8ff', '#c88bff', '#ff7ac8'].forEach(color => {
+    const b = new THREE.Mesh(geo, matcap(color, '#33384a', '#ffffff'));
+    b.userData = { home: new THREE.Vector3(), v: new THREE.Vector3(), state: 'float', t: 0 };
+    gameRoot.add(b); balls.push(b);
+  });
+  for (let i = 0; i < 3; i++) {
+    const m = new THREE.Mesh(new THREE.TorusGeometry(.24, .04, 12, 32), new THREE.MeshBasicMaterial({ color: 0xffd23e }));
+    gameRoot.add(m); marks.push(m);
+  }
+  hud = new THREE.Group(); hud.visible = false; world.add(hud);
+  hudPanel = panel(1.2, .24, 720, (g, w, h) => { box(g, w, h, 40, 'rgba(20,26,40,.92)'); text(g, w, h, [game.shown], 44); });
+  hudPanel.position.set(0, .62, -2);
+  hud.add(hudPanel);
+  again = button('আবার খেলুন', .7, hud, startGame);
+  again.position.set(-.4, .36, -2);
+  button('খেলা বন্ধ', .7, hud, endGame).position.set(.4, .36, -2);
+}
+const local = (x, y, z) => new THREE.Vector3(x, y, z).applyQuaternion(world.quaternion).add(world.position);
+function placeMark(m) {
+  m.position.copy(local((Math.random() - .5) * 3, (Math.random() - .3) * .9, -2.6 - Math.random() * .6));
+  m.lookAt(world.position);
+}
+function startGame() {
+  audioOn(); showMenu(false); moveUntil = 0;
+  holds.clear(); tips.clear();
+  Object.assign(game, { on: true, score: 0, end: performance.now() + 60000, last: 0 });
+  theater.visible = false; gameRoot.visible = hud.visible = true; again.visible = false;
+  balls.forEach((b, i) => {
+    const a = (i - 2.5) * .34;
+    b.userData.home.copy(local(Math.sin(a) * .9, -.35 + (i % 2) * .25, -Math.cos(a) * .9));
+    b.position.copy(b.userData.home); b.userData.state = 'float';
+  });
+  marks.forEach(placeMark);
+}
+function endGame() {
+  if (!gameRoot) return;
+  game.on = false; holds.clear();
+  gameRoot.visible = hud.visible = false; theater.visible = true;
+}
+const free = () => balls.filter(b => b.userData.state !== 'held');
+/* রশ্মির সামনের বল ধরা */
+function take(src, r) {
+  if (!game.on || performance.now() > game.end || holds.has(src)) return;
+  scene.updateMatrixWorld(true);
+  ray.ray.copy(r);
+  const hit = ray.intersectObjects(free())[0];
+  if (!hit) return;
+  const b = hit.object;
+  b.userData.state = 'held';
+  holds.set(src, { b, dist: Math.min(hit.distance, 1.2), hist: [] });
+  sfx(b.position, 500, .08);
+}
+function release(src, velocity) {
+  const h = holds.get(src);
+  if (!h) return;
+  holds.delete(src);
+  const a = h.hist[0], z = h.hist[h.hist.length - 1], u = h.b.userData;
+  u.v.set(0, 0, 0);
+  if (velocity) u.v.copy(velocity);
+  else if (a && z.t > a.t) u.v.subVectors(z.p, a.p).multiplyScalar(2500 / (z.t - a.t)).clampLength(0, 8);
+  u.state = 'fly'; u.t = performance.now();
+  sfx(h.b.position, 300);
+}
+function carry(src, p, now) {
+  const h = holds.get(src);
+  if (!h) return;
+  h.b.position.copy(p);
+  h.hist.push({ p: p.clone(), t: now });
+  while (h.hist.length > 2 && now - h.hist[0].t > 140) h.hist.shift();
+}
+function hitBall(b, v) {
+  b.userData.state = 'fly'; b.userData.t = performance.now(); b.userData.v.copy(v);
+  game.score += 1; sfx(b.position, 700);
+}
+/* আঙুল বা হাত দিয়ে ট্যাপ: বলে আঘাত */
+function strike(r) {
+  if (performance.now() > game.end) return;
+  ray.ray.copy(r);
+  const hit = ray.intersectObjects(free())[0];
+  if (hit) hitBall(hit.object, r.direction.clone().multiplyScalar(6).setY(r.direction.y * 6 + 1));
+}
+/* দ্রুত নড়া কন্ট্রোলার বা আঙুল বলে লাগলে আঘাত */
+function poke(src, p, now) {
+  const last = tips.get(src);
+  tips.set(src, { p: p.clone(), t: now });
+  if (!last || holds.has(src) || now <= last.t || now - last.t > 200) return;
+  const v = p.clone().sub(last.p).multiplyScalar(1000 / (now - last.t));
+  if (v.length() < .7) return;
+  const b = free().find(x => x.position.distanceTo(p) < .14 && now - x.userData.t > 300);
+  if (b) hitBall(b, v.multiplyScalar(1.8).clampLength(0, 8));
+}
+const tipPos = new THREE.Vector3();
+function handGame(g) {
+  const now = performance.now(), closed = g === 'fist' || g === 'pinch';
+  scene.updateMatrixWorld(true);
+  if (closed && !hand.closed && !target) take(hand, ray.ray.set(headPos, aim));
+  hand.closed = closed;
+  const h = holds.get(hand);
+  if (h) { if (closed) carry(hand, tipPos.copy(aim).multiplyScalar(h.dist).add(headPos), now); else release(hand); }
+  else poke(hand, joints[8].getWorldPosition(tipPos), now);
+}
+function gameFrame(now) {
+  if (!game.on) return;
+  const t = performance.now(), dt = Math.min(.05, (t - (game.last || t)) / 1000), left = Math.max(0, Math.ceil((game.end - t) / 1000));
+  game.last = t;
+  hear();
+  const shown = (left ? 'সময় ' + left.toLocaleString('bn-BD') : 'শেষ!') + ' · স্কোর ' + game.score.toLocaleString('bn-BD');
+  if (shown !== game.shown) { game.shown = shown; hudPanel.userData.redraw(); }
+  again.visible = !left;
+  if (!left) [...holds.keys()].forEach(k => release(k));
+  for (const c of controllers) {
+    if (holds.has(c)) {
+      const h = holds.get(c);
+      if (c.userData.pointer) { aimFrom(c); carry(c, ray.ray.at(Math.min(h.dist, .5), tipPos), t); }
+      else carry(c, tipPos.copy(fwd).multiplyScalar(h.dist).add(headPos), t);
+    } else if (c.userData.pointer && left) poke(c, c.getWorldPosition(tipPos), t);
+  }
+  balls.forEach((b, i) => {
+    const u = b.userData;
+    if (u.state === 'float') b.position.copy(u.home).y += Math.sin(t / 600 + i) * .04;
+    if (u.state !== 'fly') return;
+    u.v.y -= 3.5 * dt;
+    b.position.addScaledVector(u.v, dt);
+    if (b.position.y < .09 && u.v.y < 0) {
+      b.position.y = .09; u.v.y *= -.65; u.v.x *= .85; u.v.z *= .85;
+      if (u.v.y > .4) sfx(b.position, 180, .1);
+    }
+    const m = left && marks.find(x => x.position.distanceTo(b.position) < .3);
+    if (m) { game.score += 10; sfx(m.position, 1300, .4); placeMark(m); }
+    if (m || t - u.t > 4000 || b.position.distanceTo(headPos) > 7) { u.state = 'float'; b.position.copy(u.home); }
+  });
+}
 
 /* ---------- শুরু ---------- */
 try {
