@@ -805,7 +805,7 @@ function init() {
   reticle.add(ring, dot);
   camera.add(reticle);
   makePlaceMenu();
-  makeHandRig();
+  makeHandRig(); makeHandRig(); use(0);
   layout();
 
   renderer.xr.addEventListener('sessionstart', () => {
@@ -1005,7 +1005,7 @@ function begin(m) {
   $('setup').hidden = true;
   $('stage').style.display = 'block';
   handsOn = m !== 'touch' && $('handsPref').checked;
-  handFail = 0; dropHand(); hideHand(); showMenu(false); setMenu(true); layout();
+  handFail = 0; dropHands(); hideHands(); showMenu(false); setMenu(true); layout();
   if (handsOn) useHands();
   if (m !== 'xr') {
     navigator.wakeLock?.request('screen').then(l => { wake = l; }).catch(() => {});
@@ -1035,7 +1035,7 @@ function stop() {
   endGame();
   live = false;
   handsOn = false;
-  dropHand(); hideHand(); showMenu(false); setMenu(true);
+  dropHands(); hideHands(); showMenu(false); setMenu(true);
   camOff();
   $('rec').style.display = 'none';
   if (media?.video) media.el.pause();
@@ -1227,12 +1227,12 @@ onmessage = async ({ data: m }) => {
     if (m.type === 'init') {
       const v = await import(m.lib + '/vision_bundle.mjs');
       const files = await v.FilesetResolver.forVisionTasks(m.lib + '/wasm');
-      lm = await v.HandLandmarker.createFromOptions(files, { baseOptions: { modelAssetPath: m.model, delegate: m.delegate }, runningMode: 'VIDEO', numHands: 1 });
+      lm = await v.HandLandmarker.createFromOptions(files, { baseOptions: { modelAssetPath: m.model, delegate: m.delegate }, runningMode: 'VIDEO', numHands: 2 });
       postMessage({ type: 'ready' });
     } else {
       const t = performance.now(), r = lm.detectForVideo(m.img, m.time);
       m.img.close();
-      postMessage({ type: 'result', lm: r.landmarks[0] || null, world: r.worldLandmarks[0] || null, ms: performance.now() - t, aspect: m.aspect });
+      postMessage({ type: 'result', lm: r.landmarks, world: r.worldLandmarks, ms: performance.now() - t, aspect: m.aspect });
     }
   } catch (e) { postMessage({ type: 'error', message: String(e && e.message || e) }); }
 };`;
@@ -1270,7 +1270,7 @@ function startWorker(delegate) {
 async function startLocal() { /* worker না চললে মূল থ্রেডে */
   const v = await import(HAND_LIB + '/vision_bundle.mjs');
   const files = await v.FilesetResolver.forVisionTasks(HAND_LIB + '/wasm');
-  const make = delegate => v.HandLandmarker.createFromOptions(files, { baseOptions: { modelAssetPath: HAND_MODEL, delegate }, runningMode: 'VIDEO', numHands: 1 });
+  const make = delegate => v.HandLandmarker.createFromOptions(files, { baseOptions: { modelAssetPath: HAND_MODEL, delegate }, runningMode: 'VIDEO', numHands: 2 });
   try { hLocal = await make(hDelegate); return hDelegate; }
   catch (e) { hLocal = await make('CPU'); return 'CPU'; }
 }
@@ -1310,26 +1310,33 @@ function sendHands() {
     try {
       const r = hLocal.detectForVideo(camVideo, t);
       hBusy = 0;
-      readResult({ lm: r.landmarks[0] || null, world: r.worldLandmarks[0] || null, ms: performance.now() - t, aspect });
+      readResult({ lm: r.landmarks, world: r.worldLandmarks, ms: performance.now() - t, aspect });
     } catch (e) { broke(e.message); }
   }
 }
 
 /* ---- ইশারা চেনা ---- */
 const far = (p, a, b) => Math.hypot(p[a].x - p[b].x, p[a].y - p[b].y, p[a].z - p[b].z);
-const hand = { seen: 0, pts: null, aspect: 16 / 9, gesture: 'none', next: 'none', count: 0 };
+let hand = { seen: 0, pts: null, aspect: 16 / 9, gesture: 'none', next: 'none', count: 0 };
 function dropHand() { hand.pts = null; hand.gesture = hand.next = 'none'; hand.count = 0; }
 function classify(w, was) {
   const palm = far(w, 0, 9) || .09;
   const reach = [[8, 5], [12, 9], [16, 13], [20, 17]].map(([tip, knuckle]) => far(w, 0, tip) / (far(w, 0, knuckle) || .09));
-  const pinch = far(w, 4, 8) / palm;
+  const pinch = Math.min(far(w, 4, 8), far(w, 4, 12), far(w, 4, 16), far(w, 4, 20)) / palm; /* যেকোনো আঙুল */
   if (reach.every(r => r < 1.2)) return 'fist';
   if (pinch < .28 || (was === 'pinch' && pinch < .45)) return 'pinch';
   if (reach.every(r => r > 1.6) && far(w, 8, 20) > palm * 1.1 && far(w, 4, 17) > palm * 1.1) return 'open';
   return 'point';
 }
+const states = [hand, { ...hand }];
 function readResult(r) {
   tracker.ms = r.ms;
+  /* কবজির অবস্থান দেখে কোনটা কোন হাত, যাতে অদলবদল না হয় */
+  const cost = (i, k) => { const p = states[k].pts, w = r.lm[i]?.[0]; return p && w ? Math.hypot(w.x - p[0].x, w.y - p[0].y) : .5; };
+  const swap = cost(0, 1) + (r.lm[1] ? cost(1, 0) : 0) < cost(0, 0) + (r.lm[1] ? cost(1, 1) : 0);
+  states.forEach((st, k) => { const i = swap ? 1 - k : k; use(k); readOne({ lm: r.lm[i], world: r.world[i], aspect: r.aspect }); });
+}
+function readOne(r) {
   const t = performance.now();
   if (!r.lm) { if (t - hand.seen > 300) dropHand(); return; }
   const fresh = !hand.pts || t - hand.seen > 300;
@@ -1349,13 +1356,12 @@ function readResult(r) {
 /* ---- ভার্চুয়াল হাত, পয়েন্টার ও কাজ ---- */
 const BONES = [[0, 1], [1, 2], [2, 3], [3, 4], [0, 5], [5, 6], [6, 7], [7, 8], [5, 9], [9, 10], [10, 11], [11, 12], [9, 13], [13, 14], [14, 15], [15, 16], [13, 17], [17, 18], [18, 19], [19, 20], [0, 17]];
 let handRig, cursor, cursorDot, beam, skin, handBtn, cuff, band, grab = null, acted = 'none', openSince = 0, lastClick = 0, menuOn = true;
-const joints = [], bones = [], jointRims = [], boneRims = [];
+let joints, bones, jointRims, boneRims;
 /* কার্টুন হাতের মাপ: তালুর দৈর্ঘ্যের তুলনায় প্রতিটি গাঁটের পুরুত্ব */
 const RAD = [.3, .25, .2, .175, .16, .2, .17, .15, .14, .2, .175, .155, .145, .19, .165, .145, .135, .17, .145, .13, .12];
 const SEGS = [...BONES.filter(([i, j]) => j === i + 1 && i > 0), [0, 1], [0, 5], [0, 9], [0, 13], [0, 17], [1, 5], [5, 9], [9, 13], [13, 17]];
 const RIM = .025;
-const dots = [];
-let dotMat;
+let dots, dotMat;
 /* রেফারেন্স ছবির মতো: ২১টা গাঁট + ৪টা মেটাকার্পাল + তালু */
 const EXTRA = [[0, 5, .25], [0, 9, .25], [0, 13, .25], [0, 17, .25], [0, 9, .62]];
 const UP = new THREE.Vector3(0, 1, 0), along = new THREE.Vector3(), goal = new THREE.Vector3(), aim = new THREE.Vector3(), aimLocal = new THREE.Vector3(), camQ = new THREE.Quaternion();
@@ -1368,7 +1374,19 @@ function matcap(base, shade, light) { /* কার্টুন ধরনের �
   const t = new THREE.CanvasTexture(c); t.colorSpace = THREE.SRGBColorSpace;
   return new THREE.MeshMatcapMaterial({ matcap: t, transparent: true }); /* transparent: সব বোতামের পরে আঁকা হয় */
 }
+const rigs = [];
+let slot = 0;
+function use(k) { /* বর্তমান হাত বদলানো */
+  if (rigs.length === 2) {
+    Object.assign(rigs[slot], { grab, acted, openSince, lastClick });
+    ({ handRig, cursor, cursorDot, beam, skin, cuff, band, joints, bones, jointRims, boneRims, dots, dotMat, grab, acted, openSince, lastClick } = rigs[k]);
+  }
+  slot = k; hand = states[k];
+}
+function dropHands() { [0, 1].forEach(k => { use(k); dropHand(); }); }
+function hideHands() { [0, 1].forEach(k => { use(k); hideHand(); }); setTarget(null, 0); }
 function makeHandRig() {
+  joints = []; bones = []; jointRims = []; boneRims = []; dots = [];
   handRig = new THREE.Group(); handRig.visible = false;
   cursor = new THREE.Group(); cursor.visible = false;
   skin = matcap('#2c313a', '#15181e', '#4b525e'); skin.opacity = .8;
@@ -1400,6 +1418,7 @@ function makeHandRig() {
   ring.renderOrder = cursorDot.renderOrder = 12;
   cursor.add(ring, cursorDot);
   camera.add(handRig, cursor);
+  rigs.push({ handRig, cursor, cursorDot, beam, skin, cuff, band, joints, bones, jointRims, boneRims, dots, dotMat, grab: null, acted: 'none', openSince: 0, lastClick: 0 });
 }
 const from = new THREE.Vector3(), to = new THREE.Vector3(), arm = new THREE.Vector3();
 function dressHand() { /* গাঁটের অবস্থান থেকে আঙুল, তালু আর হাতার কাফ বসানো */
@@ -1445,15 +1464,22 @@ function toggleMenu() {
   navigator.vibrate?.(40);
 }
 function hideHand() {
-  if (handRig.visible) setTarget(null, 0); /* তাকিয়ে-চাপা যেন সাথে সাথে চেপে না বসে */
   handRig.visible = cursor.visible = false;
   grab = null; acted = 'none'; openSince = 0;
   release(hand);
 }
 /* প্রতি ফ্রেমে। হাত দেখা গেলে true, তখন তাকিয়ে-চাপা বন্ধ থাকে */
 function handFrame(now) {
-  if (!handsOn || tracker.state !== 'ready') { hideHand(); return false; }
+  if (!handsOn || tracker.state !== 'ready') { if (rigs.some(r => r.handRig.visible)) hideHands(); return false; }
   if (frameNo % 3 === 0) sendHands();
+  const had = rigs.some(r => r.handRig.visible);
+  let any = false, over = null;
+  [0, 1].forEach(k => { use(k); const res = oneHand(); if (res) { any = true; over = res.hit?.object || over; } });
+  if (any) { setTarget(over, now); fired = true; }
+  else if (had) setTarget(null, 0);
+  return any;
+}
+function oneHand() {
   const t = performance.now();
   if (!hand.pts || t - hand.seen > 400) { dropHand(); hideHand(); return false; }
 
@@ -1483,21 +1509,20 @@ function handFrame(now) {
   cursor.scale.setScalar(dist / 2.4);
   beam.visible = !through;
   if (!through) stretch(beam, joints[5].position, cursor.position, size * .35);
-  setTarget(!grab && hit ? hit.object : null, now);
 
   const g = hand.gesture, yaw = Math.atan2(-aim.x, -aim.z), pitch = Math.asin(Math.max(-1, Math.min(1, aim.y)));
   if (g !== acted) {
     acted = g;
     grab = g === 'fist' && onScreen ? { yaw, pitch, y: theater.rotation.y, x: theater.rotation.x } : null;
     openSince = g === 'open' && !game.on ? t : 0;
-    if (g === 'pinch' && target && t - lastClick > 350) { lastClick = t; navigator.vibrate?.(25); target.userData.action(); }
+    if (g === 'pinch' && hit && !grab && t - lastClick > 350) { lastClick = t; navigator.vibrate?.(25); hit.object.userData.action(); }
   }
   if (grab && hand.raw === 'fist') { /* মুঠো খোলার মুহূর্তে জানালা যেন লাফ না দেয় */
     if (moveUntil) { moveUntil = 0; moveBtn.userData.label('সরান'); }
     theater.rotation.y = grab.y + Math.atan2(Math.sin(yaw - grab.yaw), Math.cos(yaw - grab.yaw));
     theater.rotation.x = Math.max(-.6, Math.min(.9, grab.x + pitch - grab.pitch));
   }
-  if (game.on) handGame(g);
+  if (game.on) handGame(g, hit);
   let p = 0;
   if (openSince) {
     p = Math.min(1, (t - openSince) / 900);
@@ -1505,7 +1530,7 @@ function handFrame(now) {
   }
   dotMat.color.setHex(g === 'pinch' || g === 'fist' ? 0x22ee66 : 0xee1111);
   cursorDot.scale.setScalar(Math.max(.001, g === 'pinch' || g === 'fist' ? 1 : p));
-  return true;
+  return { hit: grab ? null : hit };
 }
 
 /* ---- সেটআপ পেজের হাত পরীক্ষা ---- */
@@ -1555,18 +1580,16 @@ function testTick() {
   const k = Math.min(1, 640 / camVideo.videoWidth), W = Math.round(camVideo.videoWidth * k), H = Math.round(camVideo.videoHeight * k);
   if (c.width !== W || c.height !== H) { c.width = W; c.height = H; }
   g.drawImage(camVideo, 0, 0, W, H);
-  const seen = hand.pts && performance.now() - hand.seen < 400;
-  if (seen) {
-    drawHand(g, hand.pts, W, H, hand.gesture === 'pinch' || hand.gesture === 'fist');
-  }
-  $('handInfo').textContent = GESTURES[seen ? hand.gesture : 'none'] + ' · ' + Math.round(tracker.ms) + ' ms · ' + tracker.note;
+  const seen = states.filter(h => h.pts && performance.now() - h.seen < 400);
+  seen.forEach(h => drawHand(g, h.pts, W, H, h.gesture === 'pinch' || h.gesture === 'fist'));
+  $('handInfo').textContent = (seen.length ? seen.length.toLocaleString('bn-BD') + 'টা হাত · ' + seen.map(h => GESTURES[h.gesture]).join(' + ') : GESTURES.none) + ' · ' + Math.round(tracker.ms) + ' ms · ' + tracker.note;
 }
 function closeTest() {
   if (!testing) return;
   testing = false;
   $('handTest').hidden = true;
   $('setup').hidden = false;
-  camOff(); dropHand();
+  camOff(); dropHands();
 }
 try { $('handsPref').checked = localStorage.getItem('hands') !== '0'; } catch (e) {}
 $('handsPref').onchange = () => { try { localStorage.setItem('hands', $('handsPref').checked ? '1' : '0'); } catch (e) {} };
@@ -2027,14 +2050,14 @@ function poke(src, p, now) {
   if (b) hitBall(b, v.multiplyScalar(1.8).clampLength(0, 8));
 }
 const tipPos = new THREE.Vector3();
-function handGame(g) {
+function handGame(g, over) {
   const now = performance.now(), closed = g === 'fist' || g === 'pinch';
   scene.updateMatrixWorld(true);
-  if (closed && !hand.closed && !target) take(hand, ray.ray.set(headPos, aim));
+  if (closed && !hand.closed && !over) take(hand, ray.ray.set(headPos, aim));
   hand.closed = closed;
   const h = holds.get(hand);
   if (h) { if (closed) carry(hand, tipPos.copy(aim).multiplyScalar(h.dist).add(headPos), now); else release(hand); }
-  else poke(hand, joints[8].getWorldPosition(tipPos), now);
+  else joints.forEach((j, i) => poke('h' + slot + 'j' + i, j.getWorldPosition(tipPos), now)); /* সব গাঁট দিয়ে আঘাত */
 }
 function gameFrame(now) {
   if (!game.on) return;
